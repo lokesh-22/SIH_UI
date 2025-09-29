@@ -2,7 +2,8 @@
 
 import type React from "react"
 
-import { useState, useRef } from "react"
+import { useState, useRef, useEffect } from "react"
+import { useRouter } from "next/navigation"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -12,21 +13,59 @@ import { FileText, ImageIcon, Mic, Upload, X, CheckCircle, AlertCircle, Clock, F
 import { motion, AnimatePresence } from "framer-motion"
 
 interface UploadedFile {
-  id: string
+  id?: string // local only
   name: string
-  type: "pdf" | "image" | "audio"
-  size: string
-  sizeBytes: number
-  status: "processing" | "upserted" | "failed"
-  progress: number
-  uploadedAt: Date
+  type?: "pdf" | "image" | "audio"
+  size?: string
+  sizeBytes?: number
+  status?: "processing" | "upserted" | "failed"
+  progress?: number
+  uploadedAt?: Date | string
+  modality?: string
+  file_size?: number
+  upload_date?: string
+  chunk_count?: number
+  page_count?: number | null
+  pages?: number[]
+  filename?: string
 }
 
 export function DocumentPanel() {
+  const router = useRouter()
   const [files, setFiles] = useState<UploadedFile[]>([])
+  const [documents, setDocuments] = useState<UploadedFile[]>([])
+  const [loadingDocs, setLoadingDocs] = useState(false)
+  const [uploading, setUploading] = useState(false)
+  const [error, setError] = useState<string | null>(null)
   const [dragActive, setDragActive] = useState(false)
   const [activeTab, setActiveTab] = useState("all")
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const [refreshing, setRefreshing] = useState(false)
+  // Fetch all documents from backend
+  // Fetch documents, optionally mark as manual refresh
+  const fetchDocuments = async (isManualRefresh = false) => {
+    if (uploading && isManualRefresh) {
+      setError("Cannot refresh while uploading. Please wait.")
+      return
+    }
+    if (isManualRefresh) setRefreshing(true)
+    setLoadingDocs(true)
+    setError(null)
+    try {
+      const response = await fetch("http://127.0.0.1:8000/documents/")
+      const data = await response.json()
+      setDocuments(data.documents || [])
+    } catch (err) {
+      setError("Failed to fetch documents.")
+    } finally {
+      setLoadingDocs(false)
+      if (isManualRefresh) setRefreshing(false)
+    }
+  }
+
+  useEffect(() => {
+    fetchDocuments()
+  }, [])
 
   const handleDrag = (e: React.DragEvent) => {
     e.preventDefault()
@@ -54,52 +93,33 @@ export function DocumentPanel() {
     }
   }
 
-  const handleFiles = (fileList: File[]) => {
-    const newFiles: UploadedFile[] = fileList.map((file, index) => ({
-      id: `${Date.now()}-${index}`,
-      name: file.name,
-      type: getFileType(file.type),
-      size: formatFileSize(file.size),
-      sizeBytes: file.size,
-      status: "processing",
-      progress: 0,
-      uploadedAt: new Date(),
-    }))
-
-    setFiles((prev) => [...prev, ...newFiles])
-
-    // Simulate processing with progress
-    newFiles.forEach((file, index) => {
-      const progressInterval = setInterval(() => {
-        setFiles((prev) =>
-          prev.map((f) => {
-            if (f.id === file.id && f.status === "processing") {
-              const newProgress = Math.min(f.progress + Math.random() * 15, 95)
-              return { ...f, progress: newProgress }
-            }
-            return f
-          }),
-        )
-      }, 200)
-
-      setTimeout(
-        () => {
-          clearInterval(progressInterval)
-          setFiles((prev) =>
-            prev.map((f) =>
-              f.id === file.id
-                ? {
-                    ...f,
-                    status: Math.random() > 0.15 ? "upserted" : "failed",
-                    progress: 100,
-                  }
-                : f,
-            ),
-          )
-        },
-        2000 + index * 300,
-      )
-    })
+  // Upload files to backend
+  const handleFiles = async (fileList: File[]) => {
+    setUploading(true)
+    setError(null)
+    let anyUploaded = false
+    for (const file of fileList) {
+      const formData = new FormData()
+      formData.append("file", file)
+      try {
+        const response = await fetch("http://127.0.0.1:8000/upload/", {
+          method: "POST",
+          body: formData,
+        })
+        const result = await response.json()
+        if (result.error) {
+          setError(result.error)
+        } else {
+          anyUploaded = true
+        }
+      } catch (err) {
+        setError("Upload failed.")
+      }
+    }
+    setUploading(false)
+    if (anyUploaded) {
+      fetchDocuments()
+    }
   }
 
   const getFileType = (mimeType: string): "pdf" | "image" | "audio" => {
@@ -155,41 +175,59 @@ export function DocumentPanel() {
     setFiles((prev) => prev.map((f) => (f.status === "failed" ? { ...f, status: "processing", progress: 0 } : f)))
   }
 
-  const getFilteredFiles = () => {
+  // Filter documents by tab, slice to 10 for preview
+  const getFilteredDocuments = () => {
+    let filtered: UploadedFile[]
     switch (activeTab) {
       case "pdf":
-        return files.filter((f) => f.type === "pdf")
+        filtered = documents.filter((f) => f.modality === "text" || f.type === "pdf")
+        break
       case "image":
-        return files.filter((f) => f.type === "image")
+        filtered = documents.filter((f) => f.modality === "image" || f.type === "image")
+        break
       case "audio":
-        return files.filter((f) => f.type === "audio")
+        filtered = documents.filter((f) => f.modality === "audio" || f.type === "audio")
+        break
       default:
-        return files
+        filtered = documents
     }
+    return filtered.slice(0, 3)
   }
 
   const stats = {
-    total: files.length,
-    processed: files.filter((f) => f.status === "upserted").length,
-    processing: files.filter((f) => f.status === "processing").length,
-    failed: files.filter((f) => f.status === "failed").length,
-    totalSize: files.reduce((acc, f) => acc + f.sizeBytes, 0),
+    total: documents.length,
+    processed: documents.length, // all are processed from backend
+    processing: uploading ? 1 : 0,
+    failed: error ? 1 : 0,
+    totalSize: documents.reduce((acc, f) => acc + (f.file_size || f.sizeBytes || 0), 0),
   }
 
   return (
     <Card className="h-full flex flex-col">
-      <CardHeader className="pb-4">
+  <CardHeader className="pb-4">
         <div className="flex items-center justify-between">
           <CardTitle className="flex items-center gap-2">
             <Upload className="h-5 w-5" />
             Document Library
-            {files.length > 0 && (
+            {documents.length > 0 && (
               <Badge variant="secondary" className="ml-2">
-                {files.length}
+                {documents.length}
               </Badge>
             )}
+            <Button
+              variant="outline"
+              size="sm"
+              className="ml-4"
+              onClick={() => fetchDocuments(true)}
+              disabled={uploading || refreshing}
+            >
+              {refreshing ? "Refreshing..." : "Refresh"}
+            </Button>
+            {loadingDocs && !refreshing && (
+              <span className="ml-2 text-xs text-muted-foreground">Fetching documents...</span>
+            )}
           </CardTitle>
-          {files.length > 0 && (
+          {documents.length > 0 && (
             <div className="flex gap-2">
               {stats.failed > 0 && (
                 <Button variant="outline" size="sm" onClick={retryFailedFiles}>
@@ -205,9 +243,9 @@ export function DocumentPanel() {
         </div>
       </CardHeader>
 
-      <CardContent className="flex-1 flex flex-col gap-4">
+  <CardContent className="flex-1 flex flex-col gap-4">
         {/* Drop Zone */}
-        <motion.div
+  <motion.div
           className={`
             border-2 border-dashed rounded-xl p-6 text-center transition-all duration-200
             ${
@@ -234,9 +272,9 @@ export function DocumentPanel() {
           </motion.div>
           <p className="text-base font-medium mb-1">Drop files here or click to browse</p>
           <p className="text-sm text-muted-foreground mb-4">Supports PDF, Images (PNG, JPG, WebP), and Audio files</p>
-          <Button variant="outline" onClick={() => fileInputRef.current?.click()} className="relative">
+          <Button variant="outline" onClick={() => fileInputRef.current?.click()} className="relative" disabled={uploading}>
             <FolderOpen className="h-4 w-4 mr-2" />
-            Browse Files
+            {uploading ? "Uploading..." : "Browse Files"}
           </Button>
           <input
             ref={fileInputRef}
@@ -249,70 +287,71 @@ export function DocumentPanel() {
         </motion.div>
 
         {/* File Tabs */}
-        {files.length > 0 && (
+        {/* Show loading indicator while fetching, but keep old docs visible */}
+        {loadingDocs && !refreshing && (
+          <div className="text-center py-2 text-muted-foreground text-sm">Fetching documents...</div>
+        )}
+        {documents.length > 0 && (
           <Tabs value={activeTab} onValueChange={setActiveTab} className="flex-1 flex flex-col">
             <TabsList className="grid w-full grid-cols-4">
-              <TabsTrigger value="all">All ({files.length})</TabsTrigger>
-              <TabsTrigger value="pdf">PDF ({files.filter((f) => f.type === "pdf").length})</TabsTrigger>
-              <TabsTrigger value="image">Images ({files.filter((f) => f.type === "image").length})</TabsTrigger>
-              <TabsTrigger value="audio">Audio ({files.filter((f) => f.type === "audio").length})</TabsTrigger>
+              <TabsTrigger value="all">All ({documents.length})</TabsTrigger>
+              <TabsTrigger value="pdf">PDF ({documents.filter((f) => f.modality === "text" || f.type === "pdf").length})</TabsTrigger>
+              <TabsTrigger value="image">Images ({documents.filter((f) => f.modality === "image" || f.type === "image").length})</TabsTrigger>
+              <TabsTrigger value="audio">Audio ({documents.filter((f) => f.modality === "audio" || f.type === "audio").length})</TabsTrigger>
             </TabsList>
 
             <TabsContent value={activeTab} className="flex-1 mt-4">
               <div className="space-y-2 h-full overflow-y-auto pr-2">
                 <AnimatePresence>
-                  {getFilteredFiles().map((file) => (
+                  {getFilteredDocuments().map((file, idx) => (
                     <motion.div
-                      key={file.id}
+                      key={file.name + idx}
                       initial={{ opacity: 0, y: 20 }}
                       animate={{ opacity: 1, y: 0 }}
                       exit={{ opacity: 0, x: -100 }}
                       className="bg-card border rounded-lg p-3 hover:shadow-sm transition-shadow"
                     >
                       <div className="flex items-start gap-3">
-                        <div className="mt-0.5">{getFileIcon(file.type)}</div>
+                        <div className="mt-0.5">{getFileIcon((file.modality || file.type || "pdf") as string)}</div>
                         <div className="flex-1 min-w-0">
                           <div className="flex items-center justify-between mb-1">
-                            <p className="text-sm font-medium truncate pr-2">{file.name}</p>
+                            <p className="text-sm font-medium truncate pr-2">{file.name || file.filename}</p>
                             <div className="flex items-center gap-2 flex-shrink-0">
-                              {getStatusIcon(file.status)}
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                onClick={() => removeFile(file.id)}
-                                className="h-6 w-6 p-0 hover:bg-destructive/10"
-                              >
-                                <X className="h-3 w-3" />
-                              </Button>
+                              {/* Status icons not shown for backend docs */}
                             </div>
                           </div>
                           <div className="flex items-center justify-between text-xs text-muted-foreground mb-2">
-                            <span>{file.size}</span>
-                            <span>{file.uploadedAt.toLocaleTimeString()}</span>
+                            <span>{formatFileSize(file.file_size || file.sizeBytes || 0)}</span>
+                            <span>{file.upload_date ? new Date(file.upload_date).toLocaleString() : ""}</span>
                           </div>
-                          {file.status === "processing" && (
-                            <div className="space-y-1">
-                              <Progress value={file.progress} className="h-1" />
-                              <p className="text-xs text-muted-foreground">
-                                Processing... {Math.round(file.progress)}%
-                              </p>
-                            </div>
+                          {file.chunk_count !== undefined && (
+                            <div className="text-xs text-muted-foreground">Chunks: {file.chunk_count}</div>
                           )}
-                          {file.status === "failed" && (
-                            <p className="text-xs text-red-500">Processing failed - click retry above</p>
+                          {file.page_count !== undefined && file.page_count !== null && (
+                            <div className="text-xs text-muted-foreground">Pages: {file.page_count}</div>
                           )}
                         </div>
                       </div>
                     </motion.div>
                   ))}
                 </AnimatePresence>
+                {documents.length > 10 && (
+                  <div className="flex justify-center mt-4">
+                    <button
+                      className="px-4 py-2 rounded bg-primary text-primary-foreground hover:bg-primary/80 transition"
+                      onClick={() => router.push("/all-documents")}
+                    >
+                      View All
+                    </button>
+                  </div>
+                )}
               </div>
             </TabsContent>
           </Tabs>
         )}
 
         {/* Stats */}
-        {files.length > 0 && (
+        {documents.length > 0 && (
           <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="border-t pt-4 mt-auto">
             <div className="grid grid-cols-2 gap-4 mb-3">
               <div className="text-center">
@@ -329,11 +368,12 @@ export function DocumentPanel() {
                 Total: {formatFileSize(stats.totalSize)} • {stats.total} files
               </p>
             </div>
+            {error && <p className="text-xs text-red-500 mt-2">{error}</p>}
           </motion.div>
         )}
 
         {/* Empty State */}
-        {files.length === 0 && (
+  {documents.length === 0 && !loadingDocs && (
           <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
@@ -346,7 +386,7 @@ export function DocumentPanel() {
             </div>
           </motion.div>
         )}
-      </CardContent>
+  </CardContent>
     </Card>
   )
 }
