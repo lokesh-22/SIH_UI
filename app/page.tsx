@@ -12,12 +12,31 @@ import { motion, AnimatePresence } from "framer-motion"
 
 export default function Home() {
   const [isDarkMode, setIsDarkMode] = useState(false)
+
+  // On mount, set theme from localStorage
+  useEffect(() => {
+    const storedTheme = localStorage.getItem('theme');
+    if (storedTheme === 'dark') {
+      setIsDarkMode(true);
+      document.documentElement.classList.add('dark');
+    } else {
+      setIsDarkMode(false);
+      document.documentElement.classList.remove('dark');
+    }
+  }, []);
   const [connectionStatus, setConnectionStatus] = useState<"online" | "offline">("online")
   const [showWelcome, setShowWelcome] = useState(true)
 
   const toggleTheme = () => {
-    setIsDarkMode(!isDarkMode)
-    document.documentElement.classList.toggle("dark")
+    const newMode = !isDarkMode;
+    setIsDarkMode(newMode);
+    if (newMode) {
+      document.documentElement.classList.add('dark');
+      localStorage.setItem('theme', 'dark');
+    } else {
+      document.documentElement.classList.remove('dark');
+      localStorage.setItem('theme', 'light');
+    }
   }
 
   // Simulate connection status
